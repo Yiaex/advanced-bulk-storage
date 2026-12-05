@@ -70,9 +70,12 @@ public final class BulkMigratorEntity extends AENetworkedInvBlockEntity implemen
     private List<Route> routes = List.of();
     private int routeIndex;
     private boolean blockedRoute;
+    private boolean routeRefused;
+    private boolean repeatAfterRoute;
+    private java.util.Iterator<AEItemKey> scan;
     private BulkCellIndex watchedGrid;
     private final Set<BulkCellInventory> watchedDisks = new HashSet<>();
-    private final BulkCellInventory.StockListener stockListener = (key, delta) -> remoteStockChanged();
+    private final BulkCellInventory.StockListener stockListener = (key, delta) -> stockChangedDuringTransfer();
     private boolean transferring;
     private @Nullable BigInteger remainingItems;
     private Status status = Status.PAUSED;
@@ -255,6 +258,16 @@ public final class BulkMigratorEntity extends AENetworkedInvBlockEntity implemen
         watchedDisks.clear();
     }
 
+    private void stockChangedDuringTransfer() {
+        if (transferring || installing || !configured) return;
+        if (routeIndex >= routes.size() || status == Status.BLOCKED || status == Status.FINISHED) {
+            remoteStockChanged();
+        } else {
+            repeatAfterRoute = true;
+            wake();
+        }
+    }
+
     public void remoteStockChanged() {
         if (!installing && !transferring && configured && scope != Scope.SLOTS) {
             routeRevision = -1;
@@ -417,6 +430,7 @@ public final class BulkMigratorEntity extends AENetworkedInvBlockEntity implemen
             watch(index);
             routeIndex = 0;
             blockedRoute = false;
+            repeatAfterRoute = false;
             rescan = true;
         }
         if (routes.isEmpty()) {
@@ -447,20 +461,25 @@ public final class BulkMigratorEntity extends AENetworkedInvBlockEntity implemen
             var keys = source instanceof BulkCellInventory bulk
                     ? bulk.transferKeys() : java.util.stream.StreamSupport.stream(source.getAvailableStacks().spliterator(), false)
                             .map(java.util.Map.Entry::getKey).filter(AEItemKey.class::isInstance).map(AEItemKey.class::cast).toList();
-            for (var key : keys) {
+            scan = keys.iterator();
+            remainingItems = source instanceof BulkCellInventory bulk && bulk.compressionPools() == 0 ? BigInteger.ZERO : null;
+            routeRefused = false;
+            rescan = false;
+        }
+        if (scan != null) {
+            int checked = 0;
+            while (scan.hasNext()) {
+                if (checked >= 256 || checked > 0 && !allowance.takeKey()) return true;
+                checked++;
+                var key = scan.next();
                 if (rule.expression().isEmpty() || filter.matches(key)) {
                     pending.add(key);
+                    if (remainingItems != null && source instanceof BulkCellInventory bulk)
+                        remainingItems = remainingItems.add(bulk.amountExact(key));
                 }
             }
-            remainingItems = null;
-            if (source instanceof BulkCellInventory bulk && bulk.compressionPools() == 0) {
-                var total = BigInteger.ZERO;
-                for (var key : pending) {
-                    total = total.add(bulk.amountExact(key));
-                }
-                remainingItems = total;
-            }
-            rescan = false;
+            scan = null;
+            if (checked > 0) return true;
         }
         if (pending.isEmpty()) {
             return advanceRoute(route);
@@ -487,6 +506,7 @@ public final class BulkMigratorEntity extends AENetworkedInvBlockEntity implemen
         var batch = owned ? CellTransfer.beginOwned((BulkCellInventory) source, (BulkCellInventory) target)
                 : CellTransfer.begin(sourceStack, source, targetStack, target);
         if (batch == null) {
+            routeRefused = true;
             return scope == Scope.SLOTS ? stop(Status.UNSUPPORTED) : advanceRoute(route);
         }
         long moved = 0;
@@ -496,7 +516,9 @@ public final class BulkMigratorEntity extends AENetworkedInvBlockEntity implemen
             for (int examined = 0; examined < limit && !pending.isEmpty() && moved < budget; examined++) {
                 if (examined > 0 && !allowance.takeKey()) break;
                 var key = pending.getFirst();
-                long amount = batch.move(key, budget - moved);
+                long requested = budget - moved;
+                long amount = batch.move(key, requested);
+                if (amount < requested && batch.available(key, 1) > 0) routeRefused = true;
                 if (batch.failed()) {
                     rescan = true;
                     return stop(Status.ERROR);
@@ -532,12 +554,17 @@ public final class BulkMigratorEntity extends AENetworkedInvBlockEntity implemen
 
     private boolean advanceRoute(Route route) {
         var current = storage(route.source());
-        blockedRoute |= current == null || current.getStatus() != CellState.EMPTY;
+        if (scope == Scope.SLOT_TO_GRID) blockedRoute = routeRefused;
+        else blockedRoute |= current == null || routeRefused;
         ++routeIndex;
         rescan = true;
         if (!blockedRoute) remainingItems = BigInteger.ZERO;
         if (scope == Scope.SLOT_TO_GRID && current != null && current.getStatus() == CellState.EMPTY) {
             return stop(Status.FINISHED);
+        }
+        if (routeIndex == routes.size() && repeatAfterRoute) {
+            routeRevision = -1;
+            return true;
         }
         return routeIndex < routes.size() || stop(blockedRoute ? Status.BLOCKED : Status.FINISHED);
     }

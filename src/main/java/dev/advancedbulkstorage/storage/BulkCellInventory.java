@@ -64,8 +64,11 @@ public final class BulkCellInventory implements StorageCell {
     private final Object2ObjectOpenHashMap<AEItemKey, BigInteger> amounts;
     private final Set<AEKey> partition;
     private FilterEngine.Compiled filter;
+    private long transferRevision = -1;
+    private List<AEItemKey> ordinaryKeys = List.of();
     private int filterGeneration = -1;
     private FilterConfig lastConfig;
+    private ItemContainerContents filterUpgrades;
     private ItemContainerContents lastUpgrades;
     private boolean hasCompressionCard;
     private boolean hasLimitCard;
@@ -85,6 +88,7 @@ public final class BulkCellInventory implements StorageCell {
         long lastSortedTick = Long.MIN_VALUE;
         long lastSorted;
         boolean previewCached;
+        long previewRevision;
         PreviewWork previewWork;
         LimitProfile.Ledger limits;
         String limitsText;
@@ -249,7 +253,6 @@ public final class BulkCellInventory implements StorageCell {
         }
         state.dirty = true;
         state.revision++;
-        invalidatePreview();
         if (keysChanged) {
             state.keyRevision++;
         }
@@ -399,6 +402,8 @@ public final class BulkCellInventory implements StorageCell {
         return REMOTE_PREVIEWS.getIfPresent(state);
     }
 
+    public boolean previewCurrent() { return state.previewRevision == state.revision; }
+
     private void invalidatePreview() {
         if (state.previewCached) {
             REMOTE_PREVIEWS.invalidate(state);
@@ -427,7 +432,7 @@ public final class BulkCellInventory implements StorageCell {
         private final BulkScheduler scheduler;
         private int viewers;
         private long revision = -1;
-        private java.util.Iterator<Object2ObjectMap.Entry<AEItemKey, BigInteger>> ordinary;
+        private java.util.Iterator<AEItemKey> ordinary;
         private java.util.Iterator<CompressionPool> pools;
         private java.util.Iterator<BulkInventoryPreview.Entry> selected;
         private BulkInventoryPreview.Selection selection;
@@ -449,26 +454,28 @@ public final class BulkCellInventory implements StorageCell {
         }
 
         private boolean collect(BulkScheduler.Allowance allowance) {
-            if (revision != state.revision) {
+            if (revision == -1) {
                 revision = state.revision;
-                ordinary = amounts.object2ObjectEntrySet().fastIterator();
-                pools = state.pools.values().iterator();
+                ordinary = List.copyOf(amounts.keySet()).iterator();
+                pools = List.copyOf(state.pools.values()).iterator();
                 selected = null;
                 selection = new BulkInventoryPreview.Selection();
                 encoder = new BulkInventoryPreview.RemoteEncoder(types(), state.quarantined, ops);
             }
             for (int i = 0; i < 512 && allowance.takeKey(); ++i) {
                 if (ordinary.hasNext()) {
-                    var entry = ordinary.next();
-                    selection.add(entry.getKey(), entry.getValue(), false);
+                    var key = ordinary.next();
+                    var value = amounts.get(key);
+                    if (value != null) selection.add(key, value, false);
                 } else if (pools.hasNext()) {
                     var pool = pools.next();
-                    selection.add(pool.chain.base(), pool.units, true);
+                    if (pool.units.signum() > 0) selection.add(pool.chain.base(), pool.units, true);
                 } else if (selected == null) {
                     selected = selection.entries().iterator();
                 } else if (selected.hasNext()) {
                     encoder.add(selected.next());
                 } else {
+                    state.previewRevision = revision;
                     cachePreview(encoder.finish());
                     stop();
                     return false;
@@ -555,7 +562,9 @@ public final class BulkCellInventory implements StorageCell {
             return false;
         }
         var current = stack.getOrDefault(BulkStorageMod.FILTER, FilterConfig.EMPTY);
-        if (filterGeneration != FilterEngine.generation() || !current.equals(lastConfig)) {
+        var upgrades = stack.get(AEComponents.UPGRADES);
+        if (filterGeneration != FilterEngine.generation() || !current.equals(lastConfig) || filterUpgrades != upgrades) {
+            filterUpgrades = upgrades;
             filter = FilterEngine.compile(current, item.capabilities(stack));
             filterGeneration = FilterEngine.generation();
             lastConfig = current;
@@ -796,7 +805,11 @@ public final class BulkCellInventory implements StorageCell {
 
     public List<AEItemKey> transferKeys() {
         if (state.pools.isEmpty()) {
-            return List.copyOf(amounts.keySet());
+            if (transferRevision != state.keyRevision) {
+                ordinaryKeys = List.copyOf(amounts.keySet());
+                transferRevision = state.keyRevision;
+            }
+            return ordinaryKeys;
         }
         var keys = new java.util.LinkedHashSet<AEItemKey>(amounts.keySet());
         boolean installed = compressionInstalled();

@@ -198,7 +198,8 @@ public final class BulkInterfaceMenu extends AEBaseMenu {
             releasePreview();
         }
         var cached = inventory.readyPreview();
-        if (cached == null) {
+        if (cached != null) previewData = cached;
+        if (cached == null || !inventory.previewCurrent()) {
             if (previewWork == null) {
                 previewWork = inventory.requestPreview(BulkScheduler.get(player.server));
             }

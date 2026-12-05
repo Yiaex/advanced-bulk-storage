@@ -32,9 +32,28 @@ public final class BulkManagerMenu extends AEBaseMenu {
     private int page;
     private int nextAction;
     private UUID selected;
-    private long revision = -1;
-    private BulkCellInventory lastInventory;
-    private List<StockRow> lastStock = List.of();
+    private static final java.util.Map<BulkCellInventory, StockView> STOCK = new java.util.WeakHashMap<>();
+    private static final class StockView {
+        long revision = -1;
+        long keys = -1;
+        final java.util.Map<appeng.api.stacks.AEItemKey, String> names = new java.util.HashMap<>();
+        List<StockRow> rows = List.of();
+
+        List<StockRow> read(BulkCellInventory inventory) {
+            if (revision == inventory.revision()) return rows;
+            if (keys != inventory.keyRevision()) {
+                names.clear();
+                keys = inventory.keyRevision();
+            }
+            var next = new ArrayList<StockRow>(inventory.types());
+            inventory.visitPhysicalStock((key, amount, pool) -> next.add(new StockRow(
+                    names.computeIfAbsent(key, k -> shorten(k.getDisplayName().getString())),
+                    key.getId().toString(), amount, pool)));
+            next.sort(Comparator.comparing(StockRow::amount).reversed().thenComparing(StockRow::item));
+            revision = inventory.revision();
+            return rows = List.copyOf(next);
+        }
+    }
     private List<DisplayedTarget> visible = List.of();
     private int scope;
     private int order;
@@ -219,16 +238,9 @@ public final class BulkManagerMenu extends AEBaseMenu {
             boolean online = index.find(selected) == mount;
             var inventory = mount.inventory();
             if (online) {
-                if (lastInventory != inventory || revision != inventory.revision()) {
-                    var stock = new ArrayList<StockRow>();
-                    inventory.visitPhysicalStock((key, amount, pool) -> stock.add(new StockRow(
-                            shorten(key.getDisplayName().getString()), key.getId().toString(), amount, pool)));
-                    stock.sort(Comparator.comparing(StockRow::amount).reversed().thenComparing(StockRow::item));
-                    lastStock = stock;
-                    lastInventory = inventory;
-                    revision = inventory.revision();
-                }
-                matching = lastStock.stream().filter(row -> contains(row.name()) || row.item().contains(search)).toList();
+                var stock = STOCK.computeIfAbsent(inventory, ignored -> new StockView()).read(inventory);
+                matching = search.isEmpty() ? stock : stock.stream()
+                        .filter(row -> contains(row.name()) || row.item().contains(search)).toList();
             }
             String limits = inventory.limitExpression();
             details = new Details(inventory.filterExpression(), limits, inventory.upgradeIds(), inventory.types(),

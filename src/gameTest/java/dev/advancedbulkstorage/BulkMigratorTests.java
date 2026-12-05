@@ -160,6 +160,24 @@ public final class BulkMigratorTests {
                 .thenSucceed();
     }
 
+    @GameTest(template = "empty", batch = "abs_migrator")
+    public static void filteredMigrationFinishesWithUnmatchedStock(GameTestHelper test) {
+        var pos = new BlockPos(2, 2, 2);
+        test.setBlock(pos, BulkStorageMod.MIGRATORS.get(MigratorTier.QUANTUM).get());
+        test.setBlock(pos.east(), AEBlocks.CREATIVE_ENERGY_CELL.block());
+        BulkMigratorEntity entity = test.getBlockEntity(pos);
+        entity.getInternalInventory().setItemDirect(0, cell(CellTier.QUANTUM, 1, 1));
+        entity.getInternalInventory().setItemDirect(1, cell(CellTier.QUANTUM, 0, 0));
+        entity.setFilter("minecraft:iron_ingot");
+        test.startSequence().thenWaitUntil(() -> test.assertTrue(entity.getMainNode().isOnline(), "Waiting for power"))
+                .thenExecute(entity::toggle).thenWaitUntil(() -> test.assertTrue(entity.status() == BulkMigratorEntity.Status.FINISHED,
+                        "Unmatched resources prevented completion"))
+                .thenExecute(() -> test.assertTrue(entity.totalMoved() == 1 && entity.remainingItems() == 0
+                        && itemAmount(entity.getInternalInventory().getStackInSlot(0), GOLD) == 1
+                        && itemAmount(entity.getInternalInventory().getStackInSlot(1), IRON) == 1, "Migration lost stock"))
+                .thenSucceed();
+    }
+
     private static long itemAmount(ItemStack stack, AEItemKey key) {
         return StorageCells.getCellInventory(stack, null).getAvailableStacks().get(key);
     }

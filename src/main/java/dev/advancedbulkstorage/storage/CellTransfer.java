@@ -112,6 +112,10 @@ public final class CellTransfer {
         return amount;
     }
 
+    public long available(AEItemKey key, long requested) {
+        return source.extract(key, requested, Actionable.SIMULATE, MACHINE);
+    }
+
     public boolean failed() {
         return failed;
     }

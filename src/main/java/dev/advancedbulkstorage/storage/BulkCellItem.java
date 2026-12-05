@@ -132,6 +132,10 @@ public final class BulkCellItem extends Item implements ICellWorkbenchItem, IMen
         var data = stack.get(BulkStorageMod.CONTENTS);
         int pools = data == null ? 0 : data.getUnsafe().getList("pools", net.minecraft.nbt.Tag.TAG_COMPOUND).size();
         int types = (data == null ? 0 : data.getUnsafe().getList("items", net.minecraft.nbt.Tag.TAG_COMPOUND).size()) + pools;
+        if (data != null && data.getUnsafe().contains(CellContentsStream.REFERENCE)) {
+            types = data.getUnsafe().getInt("type_count");
+            pools = data.getUnsafe().getInt("pool_count");
+        }
         var settings = BulkConfig.cell(tier);
         int limit = BulkConfig.SPEC.isLoaded() ? settings.types().get() : tier.defaultTypes();
         var upgrades = stack.getOrDefault(AEComponents.UPGRADES, ItemContainerContents.EMPTY);

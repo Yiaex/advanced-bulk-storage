@@ -122,12 +122,44 @@ public final class BulkStorageTests {
                 System.nanoTime() - started);
         test.assertTrue(remote.equals(preview) && firstWire.length() < 24_000, "Remote preview sent the wrong stock or exceeded its bound");
         loaded.insert(namedKey(0), Long.MAX_VALUE, REAL, SOURCE);
-        test.assertTrue(loaded.readyPreview() == null, "Inventory mutation did not invalidate the preview");
+        test.assertTrue(!loaded.previewCurrent(), "Inventory mutation did not mark the preview stale");
         var revised = BulkInventoryPreview.decodeRemote(collectRemotePreview(loaded), ops);
         test.assertTrue(revised.total() == 4096 && revised.entries().getFirst().key().equals(namedKey(0))
                 && revised.entries().getFirst().amount() == Long.MAX_VALUE
                 && revised.entries().getFirst().exactAmount().equals(BigInteger.valueOf(Long.MAX_VALUE).add(BigInteger.ONE))
                 && revised.entries().getFirst().label().equals("9.2E"), "Live changes did not refresh the shared preview");
+        test.succeed();
+    }
+
+    @GameTest(template = "empty")
+    public static void openInventoryRechecksRemovedExtendedCard(GameTestHelper test) {
+        var stack = cell(CellTier.TAG, "minecraft:iron_ingot");
+        var upgrades = ((BulkCellItem)stack.getItem()).getUpgrades(stack);
+        upgrades.setItemDirect(0, BulkStorageMod.EXTENDED_TAG_CARD.get().getDefaultInstance());
+        var inventory = open(stack, null);
+        var key = AEItemKey.of(Items.IRON_INGOT);
+        test.assertTrue(inventory.insert(key, 1, REAL, SOURCE) == 1, "Could not seed the extended rule");
+        upgrades.setItemDirect(0, ItemStack.EMPTY);
+        test.assertTrue(inventory.insert(key, 1, REAL, SOURCE) == 0 && inventory.extract(key, 1, REAL, SOURCE) == 1,
+                "A live handle applied stale upgrade permissions");
+        test.succeed();
+    }
+
+    @GameTest(template = "empty")
+    public static void previewCompletesDuringContinuousWrites(GameTestHelper test) {
+        var inventory = open(cell(CellTier.QUANTUM, "#c:ingots"), () -> {});
+        for (int i = 0; i < 600; i++) inventory.insert(namedKey(i), 1, REAL, SOURCE);
+        var scheduler = new dev.advancedbulkstorage.migration.BulkScheduler();
+        try (var work = inventory.requestPreview(scheduler)) {
+            for (int tick = 0; tick < 40; tick++) {
+                inventory.insert(namedKey(0), 1, REAL, SOURCE);
+                scheduler.advance(20, 100_000_000, 2048, false);
+            }
+            test.assertTrue(!work.active() && inventory.readyPreview() != null, "Writes starved the preview");
+        }
+        var result = BulkInventoryPreview.decodeRemote(collectRemotePreview(inventory),
+                RegistryOps.create(NbtOps.INSTANCE, test.getLevel().registryAccess()));
+        test.assertTrue(result.entries().getFirst().amount() == 41 && inventory.previewCurrent(), "Final preview stayed stale");
         test.succeed();
     }
 
@@ -139,7 +171,7 @@ public final class BulkStorageTests {
                     throw new IllegalStateException("Viewers queued duplicate work for one cell");
                 }
             }
-            for (int tick = 0; tick < 40 && inventory.readyPreview() == null; ++tick) {
+            for (int tick = 0; tick < 40 && (inventory.readyPreview() == null || !inventory.previewCurrent()); ++tick) {
                 scheduler.advance(0, 50_000_000L, 1_024, false);
             }
         }

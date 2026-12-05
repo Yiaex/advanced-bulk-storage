@@ -190,6 +190,7 @@ public final class BulkStorageMod {
         TABS.register(bus);
         MENUS.register(bus);
         bus.addListener(this::setup);
+        bus.addListener(CellContentsStream::registerProtocol);
         bus.addListener(this::registerCapabilities);
         bus.addListener(this::reloadConfig);
         NeoForge.EVENT_BUS.addListener(this::updateTags);

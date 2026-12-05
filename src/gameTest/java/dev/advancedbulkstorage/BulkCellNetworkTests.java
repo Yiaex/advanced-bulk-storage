@@ -315,6 +315,83 @@ public final class BulkCellNetworkTests {
         test.succeed();
     }
 
+    @GameTest(template = "empty")
+    public static void oversizedCellUsesBoundedSnapshotAndRestoresCreativeReturn(GameTestHelper test) throws Exception {
+        var stack = populated(CellTier.QUANTUM);
+        var item = new ItemStack(Items.IRON_INGOT);
+        var payload = new CompoundTag();
+        payload.putByteArray("instrument_data", new byte[9 * 1024 * 1024]);
+        item.set(DataComponents.CUSTOM_DATA, net.minecraft.world.item.component.CustomData.of(payload));
+        var key = AEItemKey.of(item);
+        var cell = inventory(stack);
+        test.assertTrue(cell.insert(key, Long.MAX_VALUE, Actionable.MODULATE, SOURCE) == Long.MAX_VALUE
+                && cell.insert(key, 37, Actionable.MODULATE, SOURCE) == 37, "Large component setup failed");
+        cell.persist();
+        var marker = readClientMarker(test, stack);
+        test.assertTrue(marker.contains("abs_snapshot") && marker.getInt("type_count") == 3 && !marker.contains("items"),
+                "Remote client received the full oversized component");
+        var returned = returnColdCreativeStack(test, stack, marker);
+        test.assertTrue(inventory(returned).extract(key, Long.MAX_VALUE, Actionable.MODULATE, SOURCE)
+                == Long.MAX_VALUE && inventory(returned).amount(key) == 37, "Snapshot lost wide stock");
+        test.succeed();
+    }
+
+    @GameTest(template = "empty")
+    public static void signedPagedCountsRestoreEveryDenseKey(GameTestHelper test) throws Exception {
+        var stack = denseQuantumCell(test);
+        var marker = readClientMarker(test, stack);
+        test.assertTrue(marker.contains("pages") && marker.getInt("type_count") == 4096,
+                "Dense cell did not exercise count pages");
+        var preview = dev.advancedbulkstorage.storage.BulkInventoryPreview.read(
+                net.minecraft.world.item.component.CustomData.of(marker),
+                test.getLevel().registryAccess().createSerializationContext(net.minecraft.nbt.NbtOps.INSTANCE));
+        test.assertTrue(!preview.invalid() && !preview.entries().isEmpty() && preview.total() == 4096
+                && preview.entries().getFirst().exactAmount().equals(java.math.BigInteger.valueOf(Long.MAX_VALUE).shiftLeft(1)),
+                "Remote dense tooltip lost its largest entry or type count");
+        // The test runner can preserve this creative toolbar fixture across two separate game JVMs.
+        var restartMode = System.getenv("ABS_TEST_CREATIVE_RESTART");
+        if ("write".equals(restartMode) || "read".equals(restartMode)) {
+            var path = test.getLevel().getServer().getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)
+                    .resolve("abs-gametest-creative-toolbar.nbt");
+            var registries = test.getLevel().registryAccess();
+            if ("write".equals(restartMode)) {
+                var fixture = new CompoundTag();
+                fixture.put("expected", stack.save(registries));
+                fixture.put("client", marker.copy());
+                net.minecraft.nbt.NbtIo.writeCompressed(fixture, path);
+                LogUtils.getLogger().info("ABS restart check: saved signed creative toolbar fixture");
+            } else {
+                var fixture = net.minecraft.nbt.NbtIo.readCompressed(path, net.minecraft.nbt.NbtAccounter.unlimitedHeap());
+                var previous = ItemStack.parse(registries, fixture.getCompound("expected")).orElseThrow();
+                returnColdCreativeStack(test, previous, fixture.getCompound("client"));
+                LogUtils.getLogger().info("ABS restart check: restored prior JVM toolbar, all 4096 keys and counts equal");
+            }
+        }
+        returnColdCreativeStack(test, stack, marker);
+        test.succeed();
+    }
+
+    private static CompoundTag readClientMarker(GameTestHelper test, ItemStack stack) throws Exception {
+        var wire = new net.minecraft.network.FriendlyByteBuf(Unpooled.buffer());
+        try {
+            dev.advancedbulkstorage.storage.CellContentsStream.CODEC.encode(wire, stack.get(BulkStorageMod.CONTENTS));
+            test.assertTrue(wire.readableBytes() < 8196, "Bulk inventory exceeded its slot packet budget");
+            return net.minecraft.nbt.NbtIo.readCompressed(new java.io.ByteArrayInputStream(wire.readByteArray(8192)),
+                    net.minecraft.nbt.NbtAccounter.create(32768));
+        } finally { wire.release(); }
+    }
+
+    private static ItemStack returnColdCreativeStack(GameTestHelper test, ItemStack stack, CompoundTag marker) {
+        // Omitting display-only samples forces resolution from world files instead of the in-memory cache.
+        marker.remove("sample");
+        var clientStack = stack.copy();
+        clientStack.set(BulkStorageMod.CONTENTS, net.minecraft.world.item.component.CustomData.of(marker));
+        var returned = roundTrip(test, ServerboundSetCreativeModeSlotPacket.STREAM_CODEC,
+                new ServerboundSetCreativeModeSlotPacket(36, clientStack));
+        assertSameCell(test, stack, returned.itemStack());
+        return returned.itemStack();
+    }
+
     private static ItemStack denseQuantumCell(GameTestHelper test) {
         var quantum = BulkStorageMod.CELLS.get(CellTier.QUANTUM).get().getDefaultInstance();
         quantum.set(BulkStorageMod.FILTER, new FilterConfig("minecraft:diamond_pickaxe", false));

@@ -145,6 +145,19 @@ public record BulkInventoryPreview(int total, List<Entry> entries, boolean inval
             return EMPTY;
         }
         var contents = data.getUnsafe();
+        if (contents.contains(CellContentsStream.REFERENCE)) {
+            var selection = new Selection();
+            var sample = contents.getList("sample", Tag.TAG_COMPOUND);
+            for (int i = 0; i < sample.size(); i++) {
+                var item = sample.getCompound(i);
+                boolean pool = item.getBoolean("pool");
+                var row = item.getCompound("row");
+                var amount = StockAmount.read(row, pool ? "units" : "amount", true);
+                var key = AEItemKey.CODEC.parse(ops, row.getCompound(pool ? "base" : "key")).result();
+                if (amount != null && key.isPresent()) selection.add(key.get(), amount, pool);
+            }
+            return new BulkInventoryPreview(contents.getInt("type_count"), selection.entries(), false);
+        }
         int version = contents.getInt("version");
         if (!contents.contains("version", Tag.TAG_INT)
                 || version < BulkCellInventory.DATA_VERSION || version > BulkCellInventory.WIDE_VERSION) {

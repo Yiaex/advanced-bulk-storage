@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.1-dev
+
+- Large bulk-cell stacks send a bounded preview and a world-signed inventory reference. The server restores the full item keys and exact quantities on return. Small inventories still travel inline. Update both client and server together.
+- Removing the extended filter card takes effect on mounted cells. Interface previews complete under continuous writes. Filtered migration finishes when only nonmatching items remain.
+- Manager viewers share sorted stock rows. The migrator spreads filter scans across ticks and reuses the key list for ordinary cells.
+- Saved cells keep their v1/v2/v3 inventory data. Include `data/advanced_bulk_storage/snapshots` in world backups. Large creative-toolbar copies refer to the world where they were created.
+
+- 大盘同步使用有大小上限的预览及存档签发的引用，回传时由服务端恢复全部物品组件和精确数量。小盘仍可直接同步。客户端与服务端请同时更新。
+- 已挂载元件移除扩展过滤卡后立即更新过滤规则。接口在持续入库时也能生成预览。白名单物品迁完后，即使来源还留有其他物品，迁移器也能正常结束。
+- 多名玩家查看同一张盘时共用排序结果。迁移器将过滤扫描分摊到多个 Tick，并复用普通库存的物品键列表。
+- 盘上原有 v1/v2/v3 库存格式保持不变。备份世界时请保留 `data/advanced_bulk_storage/snapshots`。创造工具栏中的大盘引用属于生成它的存档。
+
 ## 1.1.0-dev
 
 - All four bulk cells and their compression pools keep exact `BigInteger` quantities. AE2 counts and individual transfers remain bounded by signed `long`.
