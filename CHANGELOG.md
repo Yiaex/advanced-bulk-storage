@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1
+
+Stable release of 1.1.1-dev. The mod version is now `1.1.1`. Gameplay, network protocol and saved inventory formats are unchanged from the prerelease. See the notes below for the fixes and upgrade instructions.
+
+1.1.1-dev 转为正式版，模组版本号为 `1.1.1`。游戏逻辑、网络协议和存档库存格式与预发布版一致。修复内容及升级注意事项见下文。
+
 ## 1.1.1-dev
 
 - Large bulk-cell stacks send a bounded preview and a world-signed inventory reference. The server restores the full item keys and exact quantities on return. Small inventories still travel inline. Update both client and server together.
